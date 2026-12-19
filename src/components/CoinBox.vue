@@ -20,12 +20,17 @@
       <div class="input-block">
         <input
           ref="numberInput"
+          type="text"
+          inputmode="decimal"
+          autocomplete="off"
+          autocorrect="off"
+          spellcheck="false"
           :placeholder="placeholderNumber"
           :value="active ? fromString : number"
           @input="updateFromString"
+          @compositionend="updateFromString"
         />
         <div class="coin-name" ref="coinName">
-          <span class="expression-result">{{ expressionResult }}</span>
           <span class="name">{{ coinName }}</span>
           <span class="sign">{{ coin.sign }}</span>
         </div>
@@ -36,7 +41,27 @@
 
 <script>
 import { mapState, mapGetters } from "vuex";
-import { Parser } from "expr-eval";
+
+// Reduce any text to a plain non-negative number string (integer or decimal):
+// digits and at most one decimal point. A comma is read as the decimal point
+// (many mobile keypads only offer ",") unless the text already has a "." in
+// it, in which case commas are thousands separators and are dropped.
+function sanitizeNumber(text) {
+  let s = String(text)
+    .replace(/[０-９]/g, (d) =>
+      String.fromCharCode(d.charCodeAt(0) - 0xfee0)
+    )
+    .replace(/[．。]/g, ".")
+    .replace(/，/g, ",");
+  s = s.includes(".") ? s.replace(/,/g, "") : s.replace(/,/g, ".");
+  s = s.replace(/[^\d.]/g, "");
+  const dot = s.indexOf(".");
+  if (dot !== -1) {
+    s = s.slice(0, dot + 1) + s.slice(dot + 1).replace(/\./g, "");
+  }
+  if (s.startsWith(".")) s = "0" + s;
+  return s.replace(/^0+(?=\d)/, "");
+}
 
 export default {
   name: "CoinBox",
@@ -45,9 +70,7 @@ export default {
   },
   data() {
     return {
-      fromString: "", // 输入的需要转换到其他货币的字符串
-      prevFromString: "", // 上面的字符串的历史记录
-      expressionResult: null,
+      fromString: "", // 输入的需要转换到其他货币的数字字符串
     };
   },
   computed: {
@@ -93,86 +116,41 @@ export default {
       return num;
     },
     updateFromString(e) {
-      let digits = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "."];
-      let operators = ["+", "-", "*", "/"];
-      let eValue = e.target.value;
+      // Let an IME finish composing; compositionend calls this again.
+      if (e.isComposing) return;
 
-      // console.log(`---------------${eValue}`);
-      // console.log(e);
-
-      let updateNumber = (string) => {
-        if (operators.includes(string.charAt(string.length - 1))) {
-          string = string.substr(0, string.length - 1);
+      const input = e.target;
+      const raw = input.value;
+      const value = sanitizeNumber(raw);
+      if (value !== raw) {
+        // Vue does not patch the value of a focused input, so fix it here
+        // and keep the caret where the user was typing.
+        const caret = input.selectionStart;
+        input.value = value;
+        if (caret !== null) {
+          const pos = Math.min(
+            value.length,
+            Math.max(0, caret + value.length - raw.length)
+          );
+          input.setSelectionRange(pos, pos);
         }
-        let fromNumber = Parser.evaluate(string) / this.coin.rate;
-        this.$store.commit("changeFromNumber", fromNumber);
-      };
-
-      let updateString = (string) => {
-        this.fromString = string;
-        this.prevFromString = this.fromString;
-      };
-
-      let updateExpressionResult = (string) => {
-        if (!string.match(/[\\-\\+\\*\\/]/)) {
-          this.expressionResult = null;
-          return;
-        }
-        if (operators.includes(string.charAt(string.length - 1))) {
-          string = string.substr(0, string.length - 1);
-        }
-        let number = Parser.evaluate(string);
-        this.expressionResult = Number.isInteger(number)
-          ? number
-          : number.toFixed(2);
-      };
-
-      if (digits.includes(e.data)) {
-        // console.log(`输入了数字 ${e.data}`);
-        if (this.fromString.includes(".") && e.data === ".") {
-          // console.log("重复输入了小数点，回滚");
-          this.fromString = this.prevFromString;
-          this.$forceUpdate();
-          return;
-        }
-      } else if (operators.includes(e.data)) {
-        // console.log("输入了运算符");
-        if (
-          operators.includes(
-            this.prevFromString.charAt(this.prevFromString.length - 1)
-          )
-        ) {
-          // console.log("重复输入了运算符，回滚");
-          this.fromString = this.prevFromString;
-          this.$forceUpdate();
-          return;
-        }
-      } else if (e.inputType === "deleteContentBackward") {
-        // console.log("按下了删除按钮");
-        if (eValue === "") {
-          // console.log("删除了最后的字符，恢复number为初始状态");
-          this.prevFromString = "";
-          this.fromString = "";
-          this.$store.commit("changeFromNumber", null);
-          return;
-        }
-      } else {
-        // console.log("未命中任何规则，回滚");
-        this.fromString = this.prevFromString;
-        this.$forceUpdate();
-        return;
       }
+      this.fromString = value;
 
-      // console.log("更新数据");
-      updateNumber(eValue);
-      updateString(eValue);
-      updateExpressionResult(eValue);
+      const number = parseFloat(value);
+      this.$store.commit(
+        "changeFromNumber",
+        Number.isNaN(number) ? null : number / this.coin.rate
+      );
     },
     changeActiveCoin() {
       if (!this.active) {
-        if (this.number !== null) {
-          // console.log(typeof this.number);
-          this.fromString = this.number;
+        if (this.fromNumber !== null) {
+          // Start from the raw number, not the locale-formatted text
+          // ("1,234.56"), so further typing keeps the right value.
+          this.fromString = String(
+            this.formatNumber(this.fromNumber * this.coin.rate)
+          );
         }
         this.$store.commit("changeActiveCoin", this.coin.symbol);
 
@@ -190,12 +168,6 @@ export default {
       this.iconUrl = `/assets/images/cryptos/${this.coin.symbol.toLowerCase()}.svg`;
     } else {
       this.iconUrl = `/assets/images/flags/4x3/${this.coin.countryCode.toLowerCase()}.svg`;
-    }
-  },
-  updated() {
-    if (!this.active) {
-      this.expressionResult = null;
-      this.prevFromString = "";
     }
   },
 };
@@ -264,9 +236,6 @@ export default {
     font-size: 12px;
     color: #808b96;
     user-select: none;
-    .expression-result {
-      font-weight: 500;
-    }
     .name {
       margin-left: 2px;
     }
