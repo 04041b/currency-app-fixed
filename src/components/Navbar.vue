@@ -147,8 +147,13 @@ export default {
       user-select: none;
     }
 
+    // The sprite <svg> has no intrinsic width, so without an explicit one
+    // WebKit (Safari, every iOS browser) collapses it to 0px inside this
+    // flex item and the icons disappear.
     .svg-icon {
       height: 24px;
+      width: 24px;
+      flex-shrink: 0;
     }
 
     &:hover {
